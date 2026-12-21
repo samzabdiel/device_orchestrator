@@ -38,3 +38,52 @@ This remains a prototype. Most capabilities are simulated unless a handler is re
 - There is no cancel/pause endpoint or durable event stream yet.
 - Failure recovery/replanning and device routing are not implemented.
 - The current LLM planner validates capability names, arguments, references, and dependency cycles, but should receive stronger policy checks before live use.
+
+## Phase 1 integration: Gmail + Google Calendar (optional)
+
+This is intentionally a small adapter, not a rewrite. Orbit's existing
+`email.search`, `email.send`, `calendar.list`, `calendar.find_free`,
+`calendar.create_event`, and `calendar.delete_event` capabilities are connected
+to Google when OAuth credentials are present. Without credentials, the current
+mock behavior remains in place. Email sending and calendar changes continue to
+use Orbit's existing approval gate.
+
+### One-time Google setup
+
+1. In Google Cloud Console, create/select a project and enable **Gmail API** and
+   **Google Calendar API**.
+2. Configure the OAuth consent screen for your account (use **Testing** while
+   developing and add your Google account as a test user).
+3. Create an OAuth client ID with application type **Desktop app**.
+4. Download its JSON file into this project folder as `credentials.json`.
+5. Install dependencies and authorize once:
+
+   ```powershell
+   pip install -r requirements.txt
+   python google_integration.py
+   ```
+
+6. A browser window opens for Google consent. After approval, Orbit stores a
+   local `token.json`. Keep both `credentials.json` and `token.json` private.
+7. Restart Orbit normally:
+
+   ```powershell
+   uvicorn web:api --host 127.0.0.1 --port 8000
+   ```
+
+Optional environment variables: `GOOGLE_CLIENT_SECRET_FILE`, `GOOGLE_TOKEN_FILE`,
+and `ORBIT_TIMEZONE` (defaults to `Asia/Kolkata`). If you add credentials after
+Orbit is already running, restart the server so the handlers register.
+
+### Scope and limitations
+
+- Gmail search returns up to 10 messages with headers and snippets; it does not
+  download message bodies or attachments.
+- Sending supports plain-text email only; attachment sending is deliberately
+  rejected rather than silently ignored.
+- Calendar free time is calculated from the primary calendar during 09:00–18:00
+  in the configured timezone. It does not inspect other calendars or working
+  hours settings.
+- OAuth is for a local development run. Do not deploy this credential/token
+  flow as-is to a public multi-user service.
+- Playwright/browser automation is deferred from this minimal first pass.
