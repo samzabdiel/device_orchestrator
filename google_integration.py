@@ -11,6 +11,7 @@ from datetime import date, datetime, time, timedelta
 from email.message import EmailMessage
 from pathlib import Path
 from zoneinfo import ZoneInfo
+from dateutil import parser as date_parser
 
 from capabilities import handler
 
@@ -34,6 +35,14 @@ def services():
     from googleapiclient.discovery import build
 
     creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES) if TOKEN_FILE.exists() else None
+    # A previously-created Gmail-only token can remain valid while lacking
+    # Calendar scopes. Google will then reject calendar calls with 403 errors.
+    if creds and not creds.has_scopes(SCOPES):
+        raise RuntimeError(
+            "Your saved Google token does not include Calendar permissions. "
+            f"Delete {TOKEN_FILE.name}, then run `python google_integration.py` "
+            "again and approve the updated Gmail + Calendar permissions."
+        )
     if creds and creds.expired and creds.refresh_token:
         creds.refresh(Request())
         TOKEN_FILE.write_text(creds.to_json(), encoding="utf-8")
@@ -48,10 +57,33 @@ def services():
 
 
 def _local_day(value: str):
-    d = date.fromisoformat(value)
+    """Resolve an ISO date (or an unambiguous date string) in Orbit's timezone."""
     tz = ZoneInfo(TIMEZONE)
+    try:
+        d = date.fromisoformat(str(value).strip())
+    except ValueError:
+        d = date_parser.parse(str(value), dayfirst=True, fuzzy=True).date()
     start = datetime.combine(d, time.min, tzinfo=tz)
     return start, start + timedelta(days=1)
+
+
+def _parse_start(value: str) -> datetime:
+    """Accept ISO timestamps and common date/time strings; assume Orbit timezone."""
+    if not value or not str(value).strip():
+        raise ValueError("Calendar event start time is empty.")
+    try:
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            parsed = date_parser.parse(str(value).strip(), dayfirst=True, fuzzy=True)
+        except (ValueError, OverflowError) as exc:
+            raise ValueError(
+                "Could not understand the event start. Use YYYY-MM-DD HH:MM, "
+                "for example 2026-12-22 15:30."
+            ) from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=ZoneInfo(TIMEZONE))
+    return parsed
 
 
 def _gmail_search(args):
@@ -116,26 +148,37 @@ def _calendar_free(args):
     }).execute()
     busy = result.get("calendars", {}).get("primary", {}).get("busy", [])
     tz = ZoneInfo(TIMEZONE)
-    cursor = datetime.combine(start.date(), time(9), tzinfo=tz)
-    close = datetime.combine(start.date(), time(18), tzinfo=tz)
-    slots = []
+    opening = datetime.combine(start.date(), time(9), tzinfo=tz)
+    closing = datetime.combine(start.date(), time(18), tzinfo=tz)
+    blocks = []
     for block in busy:
         bstart = datetime.fromisoformat(block["start"].replace("Z", "+00:00")).astimezone(tz)
         bend = datetime.fromisoformat(block["end"].replace("Z", "+00:00")).astimezone(tz)
-        if bstart > cursor:
-            slots.append(f"{cursor:%H:%M}-{min(bstart, close):%H:%M}")
+        bstart, bend = max(bstart, opening), min(bend, closing)
+        if bend > bstart:
+            blocks.append((bstart, bend))
+    blocks.sort(key=lambda item: item[0])
+    merged = []
+    for bstart, bend in blocks:
+        if merged and bstart <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], bend))
+        else:
+            merged.append((bstart, bend))
+    slots, cursor = [], opening
+    for bstart, bend in merged:
+        if bstart - cursor >= timedelta(minutes=15):
+            slots.append({"start": cursor.isoformat(), "end": bstart.isoformat(),
+                          "label": f"{cursor:%H:%M}-{bstart:%H:%M}"})
         cursor = max(cursor, bend)
-    if cursor < close:
-        slots.append(f"{cursor:%H:%M}-{close:%H:%M}")
-    return {"free_slots": [s for s in slots if not s.endswith("-09:00") and not s.startswith("18:00-")]}
+    if closing - cursor >= timedelta(minutes=15):
+        slots.append({"start": cursor.isoformat(), "end": closing.isoformat(),
+                      "label": f"{cursor:%H:%M}-{closing:%H:%M}"})
+    return {"free_slots": slots, "timezone": TIMEZONE, "working_hours": "09:00-18:00"}
 
 
 def _calendar_create(args):
     _, calendar = services()
-    raw_start = args["start"].replace("Z", "+00:00")
-    start = datetime.fromisoformat(raw_start)
-    if start.tzinfo is None:
-        start = start.replace(tzinfo=ZoneInfo(TIMEZONE))
+    start = _parse_start(args["start"])
     end = start + timedelta(minutes=int(args.get("duration_min", 60)))
     body = {
         "summary": args["title"],

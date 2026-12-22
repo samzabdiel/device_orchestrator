@@ -9,9 +9,12 @@ from langgraph.types import Command
 from capabilities import HAS_LLM, REGISTRY
 from planner import SCENARIOS
 from orchestrator import build
+from federation import router as federation_router, register_nexus_tools
 
 ROOT = Path(__file__).resolve().parent
-api, RUNS = FastAPI(title="Device Orchestrator", version="2.0"), {}
+api, RUNS = FastAPI(title="Device Orchestrator", version="2.1"), {}
+api.include_router(federation_router)
+register_nexus_tools()
 slots = threading.Semaphore(4)
 
 class Goal(BaseModel):
@@ -63,9 +66,13 @@ def work(run, goal, delay):
 def home():
     return FileResponse(ROOT / "index.html")
 
+@api.get("/federation/refresh")
+def federation_refresh():
+    return {"registered_nexus_capabilities": register_nexus_tools()}
+
 @api.get("/info")
 def info():
-    return {"llm": HAS_LLM, "examples": list(SCENARIOS), "version": "2.0", "simulation_default": True,
+    return {"llm": HAS_LLM, "examples": list(SCENARIOS), "version": "2.1", "simulation_default": True,
             "capabilities": [{"name": c.name, "device": c.device, "inputs": c.inputs, "outputs": c.outputs,
                               "risk": c.risk, "description": c.description} for c in REGISTRY.values()]}
 

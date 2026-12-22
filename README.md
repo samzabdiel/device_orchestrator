@@ -65,7 +65,12 @@ use Orbit's existing approval gate.
 
 6. A browser window opens for Google consent. After approval, Orbit stores a
    local `token.json`. Keep both `credentials.json` and `token.json` private.
-7. Restart Orbit normally:
+7. If Gmail works but Calendar returns a permission/403 error, your existing
+   `token.json` may have been authorized before Calendar scopes were added.
+   Stop Orbit, delete only `token.json` (keep `credentials.json`), run
+   `python google_integration.py` again, approve the updated permissions, and
+   restart Orbit. The adapter now detects this stale-token case and explains it.
+8. Restart Orbit normally:
 
    ```powershell
    uvicorn web:api --host 127.0.0.1 --port 8000
